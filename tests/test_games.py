@@ -18,7 +18,7 @@ import discord_game_recorder as cli
 from ban_list import add_to_ban_list, remove_from_ban_list, show_ban_list
 from evaluate import generate_period_message
 from fetch import export_messages, fetch_period, parse_messages
-from games import GAMES, Game, ParsedResult, PlayerScore, Result, Wordle, get_game
+from games import GAMES, Game, Krillion, ParsedResult, PlayerScore, Result, Wordle, get_game
 from periods import Period
 
 
@@ -96,6 +96,36 @@ class ParserTests(unittest.TestCase):
         for text in (wordle_text(1, "X"), wordle_text(1, 7)):
             self.assertEqual(Wordle().parse(text).payload["tries"], 7)
 
+    def test_comments_can_surround_wordle_shares(self):
+        for tries in (1, 2, "X"):
+            text = wordle_text(1716, tries)
+            expected = Wordle().parse(text)
+            for prefix, suffix in (
+                ("That was close!\n\n", "\n\nFinally!"),
+                ("My result: ", " not bad!"),
+                ("\U0001f31f\r\n", "\r\n\U0001f44f\r\n22222"),
+            ):
+                with self.subTest(tries=tries, prefix=prefix, suffix=suffix):
+                    self.assertEqual(Wordle().parse(prefix + text + suffix), expected)
+
+    def test_comments_do_not_make_invalid_wordle_shares_valid(self):
+        for text in (
+            "Wordle 1 2/6\n\n22222",
+            "Wordle 1 1/6\n\n222222",
+            "NotWordle 1 1/6\n\n22222",
+            "Wordle 999999999 1/6\n\n22222",
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(Wordle().parse(f"My result:\n{text}\nBetter luck tomorrow!"))
+
+    def test_invalid_wordle_header_in_comment_does_not_hide_valid_share(self):
+        text = "Wordle 1 2/6\nwas yesterday's game\n\n" + wordle_text()
+        self.assertEqual(Wordle().parse(text), Wordle().parse(wordle_text()))
+
+    def test_two_wordle_results_in_one_post_are_not_chosen_arbitrarily(self):
+        text = "Yesterday:\n" + wordle_text(1715) + "\nToday:\n" + wordle_text(1716)
+        self.assertIsNone(Wordle().parse(text))
+
     def test_invalid_and_unrelated_posts_are_ignored(self):
         for text in ("hello", "Krillion #118", "Wordle 1 2/6", "Wordle 1 1/6\n\n2222", "Wordle 1 2/6\n\n22222"):
             with self.subTest(text=text):
@@ -107,7 +137,7 @@ class ParserTests(unittest.TestCase):
             self.assertEqual(Wordle.puzzle_id_to_date(Wordle.date_to_puzzle_id(value)), date(2026, 3, 1))
 
     def test_dispatch_reads_every_game_and_keeps_source_metadata(self):
-        content = wordle_text()
+        content = "This was tough!\n\n" + wordle_text() + "\nFinally!"
         messages = [message(content, timestamp="2026-03-01T01:30:00+02:00"),
                     message("Other A 2026-03-01 3.5", "101"), message("hello")]
         results = parse_messages(messages, [Wordle(), OtherGame()])
@@ -122,6 +152,13 @@ class ParserTests(unittest.TestCase):
             key = "mirror"
         with self.assertLogs("fetch", level="WARNING") as logs:
             self.assertEqual(parse_messages([message(wordle_text())], [Wordle(), Mirror()]), [])
+        self.assertIn("Ambiguous", logs.output[0])
+
+    def test_comment_wrapped_results_from_two_games_are_reported_and_skipped(self):
+        krillion = "Krillion #119 \U0001f990\n0\n\n" + "\u2b1b" * 7
+        content = "First game:\n" + wordle_text() + "\nNext game:\n" + krillion + "\nDone!"
+        with self.assertLogs("fetch", level="WARNING") as logs:
+            self.assertEqual(parse_messages([message(content)], [Wordle(), Krillion()]), [])
         self.assertIn("Ambiguous", logs.output[0])
 
     def test_invalid_source_metadata_is_reported_and_skipped(self):

@@ -60,6 +60,9 @@ Fetching exports messages once and tries every registered parser. There is no
 game filter on fetching. Evaluation produces a leaderboard for one game; the
 default is Wordle.
 
+Evaluation reads the stored results. To include posts made since the last fetch,
+run `dgr fetch YEAR MONTH` before `dgr eval YEAR MONTH --game krillion`.
+
 Fetch boundaries use UTC and include two extra calendar days on either side of
 the requested period. For March 2026, the requested export runs from February 27
 at 00:00 UTC until April 3 at 00:00 UTC.
@@ -70,6 +73,11 @@ from the same player, game, and puzzle, the latest posting timestamp wins; Disco
 message ID breaks ties. Reimporting an older export cannot overwrite a newer
 submission. Each message supplies at most one result; ambiguous matches are
 reported and skipped.
+
+Users can add comments before and after complete Wordle and Krillion results,
+including emoji reactions. Comments can also precede the game header on the same
+line or follow the final grid row after a space. The game header, score, and grid
+must still be valid.
 
 Exclude or restore a player's result for a particular puzzle:
 
@@ -115,7 +123,9 @@ Krillion ranks players by the sum of their scores over the selected month or yea
 with higher totals ranking first. Each result stores its score and the seven
 ordered prompt scores as a numeric pattern in the database's JSON payload.
 Reports also highlight the best single-day score, listing each tied player and
-puzzle date.
+puzzle date. Every one-in-a-krillion (100-point) answer is listed individually
+with the player, puzzle date, puzzle number, and prompt position. Shared results
+can include a comment after the seven-emoji row.
 
 Python callers use parse_messages, save_results, and get_results for the shared
 data flow, then call the game instance's scoring or report methods. Wordle date

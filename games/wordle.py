@@ -19,7 +19,7 @@ class Wordle(Game):
     display_name = "Wordle"
 
     _day_zero = date(2021, 6, 19)
-    _header = re.compile(r"\AWordle ([0-9][0-9,.]*) ([1-7Xx])/6(\*?)[ \t]*\n")
+    _header = re.compile(r"\bWordle ([0-9][0-9,.]*) ([1-7Xx])/6(\*?)[ \t]*\n")
     _colors = str.maketrans(
         {
             "\u2b1b": "0",
@@ -60,28 +60,42 @@ class Wordle(Game):
         return np.all(greens_per_line[:-1] <= greens_per_line[1:])
 
     def parse(self, text: str) -> ParsedResult | None:
+        """Find one complete share, allowing comments before and after it."""
         normalized = text.replace("\r\n", "\n").strip().translate(self._colors)
-        match = self._header.match(normalized)
-        if match is None:
-            return None
+        results = []
+        for match in self._header.finditer(normalized):
+            parsed = self._parse_result(normalized, match)
+            if parsed is not None:
+                results.append(parsed)
+        return results[0] if len(results) == 1 else None
 
+    def _parse_result(self, normalized: str, match: re.Match[str]) -> ParsedResult | None:
         puzzle_id, tries_text, hardmode = match.groups()
         tries = 7 if tries_text.upper() == "X" else int(tries_text)
+        expected_rows = min(tries, 6)
         rows = []
         for line in normalized[match.end() :].splitlines():
             line = line.strip()
             if not line and not rows:
                 continue
+            if line and len(rows) == expected_rows - 1:
+                line = line.split(maxsplit=1)[0]
             if not re.fullmatch(r"[012]{5}", line):
                 break
             rows.append(line)
-        if len(rows) != min(tries, 6):
+            if len(rows) == expected_rows:
+                break
+        if len(rows) != expected_rows:
             return None
 
-        puzzle_number = int(puzzle_id.replace(",", "").replace(".", ""))
+        try:
+            puzzle_number = int(puzzle_id.replace(",", "").replace(".", ""))
+            puzzle_date = self.puzzle_id_to_date(puzzle_number)
+        except (ValueError, OverflowError):
+            return None
         return ParsedResult(
             puzzle_id=str(puzzle_number),
-            puzzle_date=self.puzzle_id_to_date(puzzle_number),
+            puzzle_date=puzzle_date,
             payload={
                 "tries": tries,
                 "hardmode_enabled": bool(hardmode),

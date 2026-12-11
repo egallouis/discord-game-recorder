@@ -12,7 +12,7 @@ import database
 import discord_game_recorder as cli
 from ban_list import add_to_ban_list
 from evaluate import generate_period_message
-from fetch import parse_messages
+from fetch import fetch_period, parse_messages
 from games import Krillion, Result, get_game
 from periods import Period
 
@@ -52,6 +52,39 @@ class KrillionParserTests(unittest.TestCase):
         text = "  \r\n" + self.sample.replace("\n", "\r\n").replace("\u2b1b", "\u2b1b\ufe0f") + "\r\n  "
         self.assertEqual(self.game.parse(text), self.game.parse(self.sample))
 
+    def test_share_can_be_followed_by_a_comment(self):
+        for comment in ("\ngreed is a sin", "\n\nTwin \U0001f91d", "\n\n\nHilfe was war denn das"):
+            with self.subTest(comment=comment):
+                self.assertEqual(self.game.parse(self.sample + comment), self.game.parse(self.sample))
+
+    def test_comments_can_surround_krillion_shares(self):
+        for prefix, suffix in (
+            ("What a dive!\n\n", "\n\nFinally!"),
+            ("My result: ", " not bad!"),
+            ("\U0001f31f\r\n", "\r\n\U0001f991"),
+        ):
+            with self.subTest(prefix=prefix, suffix=suffix):
+                self.assertEqual(self.game.parse(prefix + self.sample + suffix),
+                                 self.game.parse(self.sample))
+
+    def test_comments_do_not_make_invalid_krillion_shares_valid(self):
+        for text in (
+            self.sample.replace("350", "351"),
+            self.sample.replace("\u2b1b", ""),
+            self.sample + "\U0001f991",
+            self.sample.replace("Krillion", "NotKrillion"),
+        ):
+            with self.subTest(text=text):
+                self.assertIsNone(self.game.parse(f"My result:\n{text}\nBetter luck tomorrow!"))
+
+    def test_invalid_krillion_header_in_comment_does_not_hide_valid_share(self):
+        text = "Krillion #118 \U0001f990\nwas yesterday's game\n\n" + self.sample
+        self.assertEqual(self.game.parse(text), self.game.parse(self.sample))
+
+    def test_two_krillion_results_in_one_post_are_not_chosen_arbitrarily(self):
+        text = self.sample + "\nToday:\n" + self.sample.replace("#119", "#120")
+        self.assertIsNone(self.game.parse(text))
+
     def test_minimum_and_maximum_scores(self):
         for points, symbol in ((0, "\u2b1b"), (700, "\U0001f31f")):
             with self.subTest(points=points):
@@ -68,7 +101,6 @@ class KrillionParserTests(unittest.TestCase):
             self.sample.replace("\u2b1b", ""),
             self.sample + "\u2b1b",
             self.sample.replace("\u2b1b", "?"),
-            self.sample + "\n\U0001f991",
             self.sample.replace("#119", "#119oops"),
             self.sample.replace("#119", "#" + "9" * 5000),
             self.sample.replace("#119", "#999999999"),
@@ -127,6 +159,34 @@ class KrillionLeaderboardTests(unittest.TestCase):
             "score": 350, "pattern": [60, 60, 30, 0, 85, 85, 30],
         })
 
+    def test_fetch_imports_recent_commented_share_and_keeps_each_rare_answer(self):
+        now = datetime.now(UTC)
+        puzzle_id = Krillion.date_to_puzzle_id(now)
+        # Two 100-point answers, including the last prompt.
+        content = (
+            f"Krillion #{puzzle_id} \U0001f990\n"
+            "575\n\n\U0001f31f\U0001f991\U0001f3ee\U0001f3ee\U0001f991\U0001f3ee\U0001f31f"
+            "\n\nJust finished!"
+        )
+        content = "What a dive!\n\n" + content
+        messages = [{
+            "id": "101", "timestamp": now.isoformat(),
+            "author": {"id": "1", "name": "Alice"}, "content": content,
+        }]
+        period = Period(now.year, now.month)
+        with patch("fetch.export_messages", return_value=messages), redirect_stdout(io.StringIO()):
+            self.assertEqual(fetch_period(period), 1)
+            report = generate_period_message(period, "krillion")
+        saved = database.get_results("krillion", period)
+        self.assertEqual(len(saved), 1)
+        self.assertEqual(saved[0].posted_at, now)
+        self.assertEqual(saved[0].payload, {
+            "score": 575, "pattern": [100, 60, 85, 85, 60, 85, 100],
+        })
+        self.assertIn("One-in-a-krillion answers: 2", report)
+        self.assertIn(f"(Krillion #{puzzle_id}, prompt 1)", report)
+        self.assertIn(f"(Krillion #{puzzle_id}, prompt 7)", report)
+
     def test_monthly_and_yearly_totals_respect_puzzle_dates_and_bans(self):
         banned = krillion_result(date(2026, 11, 15), pattern=(100,) * 7)
         database.save_results([
@@ -148,6 +208,7 @@ class KrillionLeaderboardTests(unittest.TestCase):
                 self.assertIn(f"{expected_total}|", report)
                 self.assertIn("Congratulations to: Alice", report)
                 self.assertIn("Best single-day performance: 350 points", report)
+                self.assertIn("One-in-a-krillion answers: 0", report)
                 self.assertNotIn("2027-01-01", report)
                 if period.month is not None:
                     self.assertNotIn("2026-10-31", report)
@@ -175,12 +236,41 @@ class KrillionLeaderboardTests(unittest.TestCase):
             krillion_result(author="2", name="Bob", pattern=(100,) * 7),
             krillion_result(name="Alice old", pattern=(100,) * 7),
         ]
-        self.assertEqual(self.game.report_details(results, Period(2026, 11)), (
+        details = self.game.report_details(results, Period(2026, 11))
+        self.assertEqual(details.split("\n\n", 1)[0], (
             "Best single-day performance: 700 points\n"
             "Alice renamed on 2026-11-11 (Krillion #119)\n"
             "Bob on 2026-11-11 (Krillion #119)\n"
             "Alice renamed on 2026-11-12 (Krillion #120)"
         ))
+
+    def test_report_lists_every_one_in_a_krillion_with_player_date_and_prompt(self):
+        results = [
+            krillion_result(date(2026, 11, 12), name="Alice renamed",
+                            pattern=(100, 60, 0, 100, 30, 85, 0)),
+            krillion_result(author="2", name="Bob", pattern=(60, 100, 30, 0, 85, 0, 100)),
+            krillion_result(name="Alice old"),
+        ]
+        expected = (
+            "One-in-a-krillion answers: 4\n"
+            "Bob on 2026-11-11 (Krillion #119, prompt 2)\n"
+            "Bob on 2026-11-11 (Krillion #119, prompt 7)\n"
+            "Alice renamed on 2026-11-12 (Krillion #120, prompt 1)\n"
+            "Alice renamed on 2026-11-12 (Krillion #120, prompt 4)"
+        )
+        for period in (Period(2026, 11), Period(2026)):
+            with self.subTest(period=period):
+                self.assertIn(expected, self.game.build_period_message(results, period))
+
+    def test_perfect_dive_lists_all_seven_one_in_a_krillion_answers(self):
+        details = self.game.report_details(
+            [krillion_result(pattern=(100,) * 7)], Period(2026, 11)
+        )
+        rare_answers = details.split("\n\n", 1)[1]
+        self.assertIn("One-in-a-krillion answers: 7", rare_answers)
+        self.assertEqual(rare_answers.count("Alice on 2026-11-11"), 7)
+        self.assertIn("(Krillion #119, prompt 1)", rare_answers)
+        self.assertIn("(Krillion #119, prompt 7)", rare_answers)
 
     def test_cli_selects_krillion_and_handles_empty_period(self):
         output = io.StringIO()
@@ -189,6 +279,7 @@ class KrillionLeaderboardTests(unittest.TestCase):
         self.assertIn("Krillion Monthly Award - November 2026", output.getvalue())
         self.assertIn("No results for this period.", output.getvalue())
         self.assertNotIn("Best single-day performance", output.getvalue())
+        self.assertNotIn("One-in-a-krillion", output.getvalue())
         self.assertEqual(self.game.report_details([], Period(2026, 11)), "")
 
 
