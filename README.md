@@ -79,7 +79,18 @@ including emoji reactions. Comments can also precede the game header on the same
 line or follow the final grid row after a space. The game header, score, and grid
 must still be valid.
 
-Exclude or restore a player's result for a particular puzzle:
+Find a player's Discord author ID using a full or partial name:
+
+~~~powershell
+dgr players "louis"
+dgr players "name with spaces"
+~~~
+
+Search is case-insensitive and includes recorded names from all games, including
+older names still stored with results. All matching author IDs are displayed, so
+players who share a name can be distinguished. Search uses the local database.
+
+Use the author ID to exclude or restore a player's result for a particular puzzle:
 
 ~~~powershell
 dgr ban_list add AUTHOR_ID PUZZLE_ID --game wordle

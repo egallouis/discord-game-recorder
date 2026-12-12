@@ -143,6 +143,23 @@ def save_results(results: Iterable[Result], path: str | Path | None = None) -> N
                 )
 
 
+def search_players(name: str, path: str | Path | None = None) -> list[tuple[str, str]]:
+    """Find author IDs and recorded names using a case-insensitive substring."""
+    query = name.strip().casefold()
+    if not query:
+        raise ValueError("Specify a non-empty player name")
+    with closing(get_connection(path)) as con:
+        rows = con.execute(
+            "SELECT author_id, name FROM PLAYERS UNION SELECT author_id, name FROM RESULTS"
+        ).fetchall()
+    matches = [
+        (row["author_id"], row["name"])
+        for row in rows
+        if query in row["name"].casefold()
+    ]
+    return sorted(matches, key=lambda player: (player[1].casefold(), player[0], player[1]))
+
+
 def get_results(
     game_key: str = "wordle",
     period: Period | None = None,

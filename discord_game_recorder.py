@@ -3,6 +3,7 @@
 import argparse
 
 from ban_list import add_to_ban_list, remove_from_ban_list, show_ban_list
+from database import search_players
 from evaluate import generate_period_message
 from fetch import fetch_period
 from games import GAMES
@@ -29,6 +30,11 @@ def main(argv=None):
     )
     eval_parser.add_argument("--game", choices=list(GAMES), default="wordle")
 
+    players_parser = subparsers.add_parser(
+        "players", help="Find author IDs by recorded player name"
+    )
+    players_parser.add_argument("name", help="Full or partial player name (case-insensitive)")
+
     ban_parser = subparsers.add_parser("ban_list", help="Manage excluded results")
     bans = ban_parser.add_subparsers(dest="subcommand", required=True)
     for action in ("add", "remove"):
@@ -51,6 +57,17 @@ def main(argv=None):
             fetch_period(period)
         else:
             generate_period_message(period, args.game)
+    elif args.command == "players":
+        if not args.name.strip():
+            parser.error("Specify a non-empty player name")
+        matches = search_players(args.name)
+        if not matches:
+            print(f"No players found matching {args.name!r}.")
+            return
+        width = max(len("AUTHOR_ID"), max(len(author_id) for author_id, _ in matches))
+        print(f"{'AUTHOR_ID':<{width}}  NAME")
+        for author_id, name in matches:
+            print(f"{author_id:<{width}}  {name}")
     elif args.subcommand == "add":
         add_to_ban_list(args.author_id, args.game_id, args.game)
     elif args.subcommand == "remove":

@@ -429,7 +429,58 @@ class PeriodAndExportTests(DatabaseCase):
         self.assertNotIn("fake-token", str(error.exception))
 
 
+class PlayerSearchTests(DatabaseCase):
+    def test_search_finds_historical_names_across_games_without_duplicates(self):
+        old = result(name="Old Alias")
+        database.save_results([
+            old,
+            replace(old, game_key="other"),
+            result(name="New Name", puzzle_date=date(2026, 3, 2)),
+            result(author="2", name="OLD ALIAS"),
+        ])
+        add_to_ban_list("1", old.puzzle_id)
+        self.assertEqual(database.search_players(" aLiAs "), [
+            ("1", "Old Alias"), ("2", "OLD ALIAS"),
+        ])
+        self.assertEqual(database.search_players("new name"), [("1", "New Name")])
+
+    def test_search_uses_unicode_casefold_and_literal_substrings(self):
+        database.save_results([result(name="Stra\u00dfe_%"), result(author="2", name="Other")])
+        for query in ("STRASSE", "%", "_"):
+            with self.subTest(query=query):
+                self.assertEqual(database.search_players(query), [("1", "Stra\u00dfe_%")])
+        self.assertEqual(database.search_players("missing"), [])
+        with self.assertRaisesRegex(ValueError, "non-empty"):
+            database.search_players("  ")
+
+    def test_cli_prints_all_matches_and_complete_author_ids_and_names(self):
+        author_id = "1234567890123456789"
+        name = "Alice with a long nickname that should remain readable"
+        database.save_results([result(author=author_id, name=name), result(author="2", name="Alice")])
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cli.main(["players", "ALICE"])
+        self.assertEqual(output.getvalue().splitlines(), [
+            f"{'AUTHOR_ID':<19}  NAME",
+            f"{'2':<19}  Alice",
+            f"{author_id}  {name}",
+        ])
+
+    def test_cli_reports_no_matches(self):
+        output = io.StringIO()
+        with redirect_stdout(output):
+            cli.main(["players", "missing"])
+        self.assertEqual(output.getvalue(), "No players found matching 'missing'.\n")
+
+
 class CommandTests(unittest.TestCase):
+    def test_player_search_rejects_empty_names_before_database_access(self):
+        with patch.object(cli, "search_players") as search, redirect_stderr(io.StringIO()):
+            with self.assertRaises(SystemExit) as error:
+                cli.main(["players", "   "])
+        self.assertEqual(error.exception.code, 2)
+        search.assert_not_called()
+
     def test_evaluation_defaults_to_wordle_and_supports_years(self):
         with patch.object(cli, "generate_period_message") as generate:
             cli.main(["eval", "2026"])
